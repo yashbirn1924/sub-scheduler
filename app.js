@@ -251,6 +251,114 @@ const el = (tag, cls, html) => {
 function roleCls(role) { return ROLE[role] ? ROLE[role].cls : "staff"; }
 function esc(s) { return (s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;"); }
 
+// ---------- export helpers (Google Sheets / CSV) ----------
+// rows2d is an array of arrays; the first row is treated as the header.
+function toTSV(rows2d) {
+  // Tabs/newlines inside a cell would break TSV paste, so flatten them to spaces.
+  return rows2d.map(r => r.map(c => String(c ?? "").replace(/[\t\r\n]+/g, " ")).join("\t")).join("\n");
+}
+function toCSV(rows2d) {
+  const cell = c => {
+    const s = String(c ?? "");
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  return rows2d.map(r => r.map(cell).join(",")).join("\r\n");
+}
+function fallbackCopy(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+  document.body.appendChild(ta); ta.focus(); ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) {}
+  document.body.removeChild(ta);
+  return ok;
+}
+// Always resolves; falls back to execCommand if the async Clipboard API rejects
+// (e.g. tab not focused / permission denied) so the copy still lands.
+function copyText(text) {
+  return new Promise(res => {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => res(true), () => res(fallbackCopy(text)));
+    } else {
+      res(fallbackCopy(text));
+    }
+  });
+}
+function downloadCSV(rows2d, filename) {
+  const blob = new Blob(["﻿" + toCSV(rows2d)], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+// A little toolbar: "Copy for Google Sheets" (TSV → clipboard) + "Download CSV".
+function exportBar(getRows, filename, copyLabel) {
+  const bar = el("div", "export-bar");
+  const copy = el("button", "btn ghost small", "📋 " + (copyLabel || "Copy for Google Sheets"));
+  copy.onclick = () => {
+    const rows = getRows();
+    copyText(toTSV(rows)).then(() => {
+      const old = copy.textContent;
+      copy.textContent = `✓ Copied ${rows.length - 1} rows — paste into a Sheet`;
+      copy.classList.add("copied");
+      setTimeout(() => { copy.textContent = old; copy.classList.remove("copied"); }, 2200);
+    });
+  };
+  const dl = el("button", "btn ghost small", "⬇︎ Download CSV");
+  dl.onclick = () => downloadCSV(getRows(), filename);
+  bar.appendChild(copy); bar.appendChild(dl);
+  return bar;
+}
+// Staff roster (Manage roster page) as rows.
+function rosterExportRows() {
+  const setName = (state.byIdSet(state.activeSet) || { name: "" }).name;
+  const rows = [["Name", "Role", "Subject", "Room", "In set", "Schedule set"]];
+  const active = state.people.filter(isActive).sort(sortByRoleName);
+  const inactive = state.people.filter(p => !isActive(p)).sort((a, b) => a.name.localeCompare(b.name));
+  [...active, ...inactive].forEach(p => {
+    rows.push([p.name, ROLE[p.role] ? ROLE[p.role].label : p.role,
+      p.subject || "", p.room || "", isActive(p) ? "Yes" : "No", setName]);
+  });
+  return rows;
+}
+// Daily coverage grid (Coverage page): rows = time blocks, one column per person
+// doing coverage that day, each cell = "AbsentTeacher — activity" they're covering.
+// Mirrors the individual schedule page, but columns are coverers instead of weekdays.
+function coverageExportRows(day) {
+  const cov = coverage(day);
+  // Columns = distinct people with at least one assignment today, in roster order.
+  const coverersById = {};
+  cov.results.forEach(r => { if (r.chosen) coverersById[r.chosen.id] = r.chosen; });
+  const coverers = Object.values(coverersById).sort(sortByRoleName);
+  const header = ["Time", ...coverers.map(c => `${c.name} (${ROLE[c.role] ? ROLE[c.role].label : c.role})`)];
+  if (!coverers.length) return [header];
+
+  // What is a given coverer covering at minute m?  -> "owner — activity" or "".
+  const cellAt = (person, m) => {
+    const r = coverageFor(person.id, day).find(x => t2m(x.block.t0) <= m && m < t2m(x.block.t1));
+    return r ? `${r.owner.name} — ${r.block.l || "class"}` : "";
+  };
+
+  // Build the full-day 15-min grid, then collapse consecutive identical rows into
+  // merged time ranges and drop rows where nobody is covering.
+  const END = gridEnd();
+  const raw = [];
+  for (let m = GRID_START; m < END; m += STEP) raw.push({ m, cells: coverers.map(c => cellAt(c, m)) });
+
+  const rows = [header];
+  const sig = c => c.join("");
+  for (let i = 0; i < raw.length;) {
+    let j = i;
+    while (j + 1 < raw.length && sig(raw[j + 1].cells) === sig(raw[i].cells)) j++;
+    if (raw[i].cells.some(Boolean)) {
+      rows.push([`${m2disp(raw[i].m)}–${m2disp(raw[j].m + STEP)}`, ...raw[i].cells]);
+    }
+    i = j + 1;
+  }
+  return rows;
+}
+
 // ---------- sidebar ----------
 function renderSidebar() {
   const nav = document.getElementById("sidebar");
@@ -532,6 +640,8 @@ function renderRoster() {
   head.appendChild(add);
   wrap.appendChild(head);
 
+  wrap.appendChild(exportBar(rosterExportRows, `roster-${state.activeSet}.csv`, "Copy roster for Google Sheets"));
+
   const inSet = state.people.filter(isActive).sort(sortByRoleName);
   const notInSet = state.people.filter(p => !isActive(p)).sort((a, b) => a.name.localeCompare(b.name));
 
@@ -672,6 +782,8 @@ function renderMaster() {
     wrap.appendChild(e);
     return wrap;
   }
+
+  wrap.appendChild(exportBar(() => coverageExportRows(day), `coverage-${dateKey(day)}.csv`, "Copy coverage for Google Sheets"));
 
   const table = el("table", "cover");
   table.innerHTML = `<thead><tr><th>Time</th><th>Class / activity</th><th>Coverage</th><th>Assign</th></tr></thead>`;
