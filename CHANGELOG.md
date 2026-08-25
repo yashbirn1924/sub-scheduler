@@ -8,11 +8,31 @@ aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased] — planned
 
-- **Google Calendar free/busy** — read staff busy/free windows (free/busy only,
-  no event contents) via a backend function using a service account, to make
-  coverage suggestions calendar-aware.
 - **Staff email backfill** — populate every staff record's email (the calendar
   key) from a source list via a one-off, id-keyed import.
+
+## [0.5.0] — 2026-08-21 — Export
+
+### Added
+- Export the coverage grid and roster to **Google Sheets / CSV**, so a day's
+  coverage plan can be shared or printed outside the app.
+
+## [0.4.0] — 2026-08-07 — Calendar awareness
+
+### Added
+- **Google Calendar free/busy** — coverage is now calendar-aware: a backend Edge
+  Function (service account, domain-wide delegation, `calendar.freebusy` scope
+  only — no event contents) reads staff busy/free windows, and anyone booked on
+  their calendar during an open block is dropped from the suggested coverers.
+  Applies to the **Staff** role only (Lead/Assistant/Specialist/Sub keep their
+  authoritative weekly UI schedules). A "Calendar-aware" header badge shows when
+  it's active, degrading to "Calendar-aware (N of M)" when some calendars error.
+- Graceful fallback: staff without an email, or on a calendar error, fall back to
+  their entered schedule — no regression when the signal is missing.
+
+### Changed
+- Sidebar: primary-view items are **outlined when idle** and filled only when
+  selected, so the active selection reads more clearly.
 
 ## [0.3.0] — 2026-07-29 — Hosting
 
