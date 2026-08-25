@@ -24,13 +24,19 @@ Then open http://localhost:4599.
   gray = busy.
 - **Coverage** — mark someone out for a day and get a suggested coverer for each open
   block, ranked **Sub → Specialist → Lead → Assistant → Staff**. Override any pick.
+- **Calendar-aware coverage** *(optional, hosted backend only)* — when Google Calendar
+  free/busy is configured, anyone booked on their calendar during an open block is
+  dropped from the suggested coverers. Reads busy/free windows only (never event
+  contents); staff without a calendar fall back to their entered schedule.
 - **Two-adult classes** — early-childhood rooms are flagged when an absence risks the
   ratio.
 - **Date / week aware** — real weeks and dates; call-outs are per date.
 - **Schedule sets** — run different schedules for different parts of the year (e.g. a
   summer schedule vs. the school year), each with its own date range and roster membership.
 - **Roster management** — add, edit, and remove staff.
-- **Persists locally** — edits are saved in your browser (`localStorage`).
+- **Persistence** — by default, edits are saved in your browser (`localStorage`), so it
+  runs with zero setup. Optionally, point it at a hosted [Supabase](https://supabase.com)
+  backend for durable, auth-gated, multi-device storage (see below).
 
 ## Configuring / theming
 
@@ -49,6 +55,18 @@ Object.assign(window.APP_CONFIG, {
 
 `config.local.js` is loaded after `config.js` and overrides it — so your branding and
 real data stay out of the public repo.
+
+### Optional: hosted backend & calendar
+
+The same `config.local.js` can enable an optional [Supabase](https://supabase.com) backend
+(`storage: "supabase"`) for durable, auth-gated storage instead of `localStorage` — see the
+commented block in [`config.local.example.js`](config.local.example.js). Only the
+publishable/anon key belongs in client config; the `service_role`/secret key never does, and
+Row-Level Security is what protects the data.
+
+Calendar-aware coverage builds on this backend: a Supabase Edge Function reads Google
+Calendar **free/busy** via a service account (credentials live only in the backend's secret
+store, never in the repo). See [`supabase/functions/freebusy/`](supabase/functions/freebusy).
 
 ## Data format
 
