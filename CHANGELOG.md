@@ -11,6 +11,17 @@ aims to follow [Semantic Versioning](https://semver.org/).
 - **Staff email backfill** — populate every staff record's email (the calendar
   key) from a source list via a one-off, id-keyed import.
 
+### Added
+- **Partial-day call-outs.** Pressing *Call out* on a staff page opens a picker:
+  *Full day* or *Partial day* with "Out from" / "Back at" times (snapped to the
+  15-minute grid). Only classes overlapping the window open for coverage; a class
+  that straddles the edge is split so just the missed part needs a cover. A
+  partially-out person stays eligible to cover others outside their window.
+  Shown as **PARTIAL** in the sidebar, an "Out …" tag on the Coverage page, and a
+  striped window on their week grid. *Change* edits an existing call-out.
+  Hosted mode: run `supabase/stage4_partial_callouts.sql` once before deploying
+  (adds nullable `out_from` / `out_to` to `absences`; existing rows stay full-day).
+
 ### Changed
 - **Opens on today.** After login the app always lands on the current week with
   today selected (the coming week on weekends), and the schedule set covering
