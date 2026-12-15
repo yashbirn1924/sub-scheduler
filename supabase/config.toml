@@ -5,3 +5,8 @@ project_id = "sub-scheduler"
 # The freebusy function requires a valid signed-in user token (admin-only).
 [functions.freebusy]
 verify_jwt = true
+
+# email-coverage also requires a signed-in user (checked inside the function,
+# since the public anon key alone passes verify_jwt).
+[functions.email-coverage]
+verify_jwt = true
