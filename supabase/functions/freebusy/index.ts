@@ -2,8 +2,9 @@
 // Returns Google Calendar free/busy windows for a set of staff emails.
 //
 // Security:
-//   - Deployed with JWT verification ON, so only a signed-in admin (a valid
-//     Supabase user token) can call it.
+//   - Deployed with JWT verification ON, and the handler also checks the token
+//     belongs to a real signed-in user (the public anon key alone passes
+//     verify_jwt), so only a signed-in admin can call it.
 //   - The Google service-account key never leaves the server; it's read from
 //     the Edge Function secret store, never sent to the browser.
 //
@@ -96,6 +97,14 @@ Deno.serve(async (req: Request) => {
   if (req.method !== "POST") return json({ error: "POST only" }, 405);
 
   try {
+    // verify_jwt alone also lets the public anon/publishable key through, so
+    // require a REAL signed-in user (checked against Supabase Auth).
+    const url = Deno.env.get("SUPABASE_URL"), anon = Deno.env.get("SUPABASE_ANON_KEY");
+    if (!url || !anon) return json({ error: "Server not configured (SUPABASE_URL / SUPABASE_ANON_KEY)." }, 500);
+    const userRes = await fetch(`${url}/auth/v1/user`, { headers: { Authorization: req.headers.get("Authorization") || "", apikey: anon } });
+    const user = userRes.ok ? await userRes.json() : null;
+    if (!user || !user.id) return json({ error: "Sign in required." }, 401);
+
     const { emails, timeMin, timeMax } = await req.json().catch(() => ({}));
     if (!Array.isArray(emails) || emails.length === 0 || !timeMin || !timeMax) {
       return json({ error: "Provide emails[] (non-empty), timeMin, timeMax (ISO 8601)." }, 400);

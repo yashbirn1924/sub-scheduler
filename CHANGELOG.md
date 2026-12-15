@@ -12,6 +12,19 @@ aims to follow [Semantic Versioning](https://semver.org/).
   key) from a source list via a one-off, id-keyed import.
 
 ### Added
+- **Email coverage.** An *Email coverage* button on the Coverage page opens a
+  preview of one email per person covering that day (their times, classes, and
+  who they're covering for, with room), then sends them all from the school's
+  Google Workspace via the new `email-coverage` edge function (Gmail API through
+  the existing service account). Anyone covering without an email on file gets a
+  warning to add it on the Roster page. Everyone is ticked by default; untick
+  anyone you don't want to email (with Select all). *Send test to me* sends the
+  selected emails to the signed-in admin only, subject marked "[TEST for …]".
+  Per-person sent/failed status with retry, and an "Open as draft" fallback. The function requires a real signed-in
+  user (not just the public anon key) and only sends to staff emails on the
+  roster. Setup: Google Admin must add the `gmail.send` scope to the service
+  account's domain-wide delegation; optional secrets `GMAIL_SENDER` /
+  `GMAIL_SENDER_NAME`.
 - **Partial-day call-outs.** Pressing *Call out* on a staff page opens a picker:
   *Full day* or *Partial day* with "Out from" / "Back at" times (snapped to the
   15-minute grid). Only classes overlapping the window open for coverage; a class
@@ -21,6 +34,11 @@ aims to follow [Semantic Versioning](https://semver.org/).
   striped window on their week grid. *Change* edits an existing call-out.
   Hosted mode: run `supabase/stage4_partial_callouts.sql` once before deploying
   (adds nullable `out_from` / `out_to` to `absences`; existing rows stay full-day).
+
+### Security
+- `freebusy` edge function now requires a real signed-in user. Previously the
+  public anon/publishable key alone passed `verify_jwt`, so anyone with the key
+  could query staff free/busy windows.
 
 ### Changed
 - **Opens on today.** After login the app always lands on the current week with

@@ -865,6 +865,147 @@ function modal(title, build, onSave, saveLabel, extra) {
   save.onclick = () => { if (onSave(box) !== false) { close(); render(); } };
 }
 
+// ---------- email coverage (Gmail, via the email-coverage edge function) ----------
+// Hosted mode only; the local/sample build has no backend, so it offers drafts instead.
+const EMAIL_ON = !!(window.Store && Store.mode === "supabase" && Store.client);
+
+function fmtClock(m) {   // 690 -> "11:30 AM"
+  const h = Math.floor(m / 60), mm = m % 60;
+  return `${h % 12 || 12}:${String(mm).padStart(2, "0")} ${h >= 12 ? "PM" : "AM"}`;
+}
+// One message per person covering on `day`, listing each block in time order.
+function coverageEmails(day) {
+  const by = {};
+  coverage(day).results.forEach(r => { if (r.chosen) (by[r.chosen.id] ||= []).push(r); });
+  const dt = dayDate(day);
+  const longDate = dt.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" });
+  const isToday = isoDate(dt) === isoDate(new Date());
+  return Object.keys(by).map(id => state.byId[id]).sort(sortByRoleName).map(p => {
+    const items = by[p.id].sort((a, b) => t2m(a.block.t0) - t2m(b.block.t0));
+    const lines = items.map(r => {
+      const where = [r.owner.subject, r.owner.room].filter(Boolean).join(", ");
+      return `• ${fmtClock(t2m(r.block.t0))} – ${fmtClock(t2m(r.block.t1))}: ${r.block.l || "class"}, ` +
+        `covering for ${r.owner.name}${where ? ` (${where})` : ""}`;
+    });
+    const text = `Hello ${p.name},\n\nPlease see your coverage schedule for ${isToday ? "today, " : ""}${longDate}:\n\n` +
+      `${lines.join("\n")}\n\nThank you!`;
+    return { person: p, to: (p.email || "").trim() || null, subject: `Your coverage schedule for ${longDate}`, text, count: items.length };
+  });
+}
+
+function openEmailCoverage(day) {
+  const msgs = coverageEmails(day);
+  const ready = msgs.filter(m => m.to), missing = msgs.filter(m => !m.to);
+  const dLabel = `${day}, ${MONTHS[dayDate(day).getMonth()]} ${dayDate(day).getDate()}`;
+  const entries = [];   // { m, row, cb } one per person with an email; cb = "include in this send"
+  let sendBtn, testBtn, allCb;
+  const me = (Store.userEmail && Store.userEmail()) || null;
+
+  const selected = () => entries.filter(e => e.cb.checked);
+  const sync = () => {      // keep button labels / select-all in step with the checkboxes
+    const n = selected().length;
+    entries.forEach(e => e.row.classList.toggle("off", !e.cb.checked));
+    if (!sendBtn.dataset.busy) {
+      sendBtn.textContent = n ? `Send ${n} email${n === 1 ? "" : "s"}` : (entries.some(e => e.sent) ? "✓ Sent" : "Send");
+      sendBtn.disabled = !n || !EMAIL_ON;
+    }
+    if (testBtn && !testBtn.dataset.busy) testBtn.disabled = !n || !EMAIL_ON || !me;
+    if (allCb) { allCb.checked = n === entries.length && n > 0; allCb.indeterminate = n > 0 && n < entries.length; }
+  };
+
+  modal(`Email coverage — ${dLabel}`, box => {
+    box.classList.add("wide");
+    if (missing.length) {
+      const warn = el("div", "mail-warn");
+      missing.forEach(m => warn.appendChild(el("div", "mail-warn-line",
+        `⚠️ Email for <b>${esc(m.person.name)}</b> is not available. Please go to the Roster page and input their email.`)));
+      const go = el("button", "btn ghost small", "Go to Roster");
+      go.onclick = () => { document.getElementById("editorLayer").innerHTML = ""; state.view = "roster"; render(); };
+      warn.appendChild(go);
+      box.appendChild(warn);
+    }
+    box.appendChild(el("div", "mail-intro", ready.length
+      ? `Each person gets an email with their own coverage times, classes, and who they're covering for. Untick anyone you don't want to email.` +
+        (EMAIL_ON ? "" : " <i>Sending works on the hosted site; here you can open each email as a draft.</i>")
+      : "No one covering today has an email on file yet."));
+    if (ready.length > 1) {
+      const all = el("label", "mail-all");
+      all.innerHTML = `<input type="checkbox" checked> Select all (${ready.length})`;
+      allCb = all.querySelector("input");
+      allCb.onchange = () => { entries.forEach(e => { e.cb.checked = allCb.checked; }); sync(); };
+      box.appendChild(all);
+    }
+    const list = el("div", "mail-list");
+    ready.forEach(m => {
+      const row = el("details", "mail-row");
+      row.innerHTML = `<summary><input type="checkbox" class="mail-pick" checked aria-label="Email ${esc(m.person.name)}">` +
+        `<span class="mail-who"><b>${esc(m.person.name)}</b> <span class="mail-addr">${esc(m.to)}</span></span>` +
+        `<span class="mail-n">${m.count} block${m.count === 1 ? "" : "s"}</span><span class="mail-status"></span></summary>` +
+        `<pre class="mail-body"></pre>`;
+      row.querySelector(".mail-body").textContent = `Subject: ${m.subject}\n\n${m.text}`;
+      const cb = row.querySelector(".mail-pick");
+      cb.onclick = e => e.stopPropagation();          // ticking shouldn't expand/collapse the preview
+      cb.onchange = sync;
+      const draft = el("a", "mail-draft", "Open as draft");
+      draft.href = `mailto:${encodeURIComponent(m.to)}?subject=${encodeURIComponent(m.subject)}&body=${encodeURIComponent(m.text)}`;
+      draft.target = "_blank";
+      row.appendChild(draft);
+      entries.push({ m, row, cb, sent: false });
+      list.appendChild(row);
+    });
+    box.appendChild(list);
+    box.appendChild(el("div", "mail-error"));
+  }, box => {
+    sendCoverageEmails(box, selected(), false, sendBtn, sync);
+    return false;                       // stay open to show per-person results
+  }, "Send", (box, actions) => {
+    sendBtn = actions.querySelector(".btn.primary");
+    testBtn = el("button", "btn ghost", "Send test to me");
+    testBtn.title = me
+      ? `Sends the selected emails to ${me} only (subject marked [TEST]), so you can see exactly what each person will get.`
+      : "Sign in on the hosted site to send yourself a test.";
+    testBtn.onclick = () => sendCoverageEmails(box, selected(), true, testBtn, sync);
+    actions.insertBefore(testBtn, sendBtn.nextSibling);
+    sync();
+  });
+}
+
+// test=true sends every selected email to the signed-in admin instead (subject marked [TEST]).
+async function sendCoverageEmails(box, targets, test, btn, sync) {
+  const errBox = box.querySelector(".mail-error");
+  if (!targets.length || btn.disabled) return;
+  const label = btn.textContent;
+  btn.dataset.busy = "1"; btn.disabled = true; btn.textContent = test ? "Sending test…" : "Sending…"; errBox.textContent = "";
+  let res, err;
+  try {
+    const out = await Store.client.functions.invoke("email-coverage", {
+      body: { test, messages: targets.map(e => ({ to: e.m.to, subject: e.m.subject, text: e.m.text })) },
+    });
+    res = out.data; err = out.error;
+    if (err && err.context && typeof err.context.json === "function") {
+      const body = await err.context.json().catch(() => null);
+      if (body && body.error) err = new Error(body.error);
+    }
+  } catch (e) { err = e; }
+  delete btn.dataset.busy; btn.textContent = label;
+  if (err || !res || !Array.isArray(res.results)) {
+    const why = String((err && err.message) || "no response").replace(/\.+$/, "");
+    errBox.textContent = `Couldn't send: ${why}. You can still use "Open as draft" for each person.`;
+    sync(); return;
+  }
+  let failed = 0;
+  targets.forEach((e, i) => {             // results come back in request order
+    const r = res.results[i], st = e.row.querySelector(".mail-status");
+    if (r && r.ok) {
+      st.className = "mail-status ok";
+      if (test) st.textContent = "✓ Test sent to you";
+      else { st.textContent = "✓ Sent"; e.sent = true; e.cb.checked = false; }   // untick so a retry skips it
+    } else { failed++; st.className = "mail-status bad"; st.textContent = "✗ " + ((r && r.error) || "not sent"); }
+  });
+  errBox.textContent = failed ? `${failed} email${failed === 1 ? "" : "s"} failed — see above. ${test ? "" : "Failed ones are still ticked; press Send to retry."}` : "";
+  sync();
+}
+
 // ---------- master coverage ----------
 function renderMaster() {
   const day = state.selectedDay;
@@ -896,7 +1037,14 @@ function renderMaster() {
     return wrap;
   }
 
-  wrap.appendChild(exportBar(() => coverageExportRows(day), `coverage-${dateKey(day)}.csv`, "Copy coverage for Google Sheets"));
+  const xbar = exportBar(() => coverageExportRows(day), `coverage-${dateKey(day)}.csv`, "Copy coverage for Google Sheets");
+  if (cov.filled) {
+    const mail = el("button", "btn ghost small", "✉️ Email coverage");
+    mail.title = "Email each person covering today their schedule";
+    mail.onclick = () => openEmailCoverage(day);
+    xbar.appendChild(mail);
+  }
+  wrap.appendChild(xbar);
 
   const table = el("table", "cover");
   table.innerHTML = `<thead><tr><th>Time</th><th>Class / activity</th><th>Coverage</th><th>Assign</th></tr></thead>`;

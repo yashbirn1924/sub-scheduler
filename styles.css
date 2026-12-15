@@ -372,3 +372,27 @@ table.roster tr:last-child td { border-bottom: none; }
 /* ---------- export bar (Copy for Google Sheets / CSV) ---------- */
 .export-bar { display: flex; gap: 8px; margin: 4px 0 14px; flex-wrap: wrap; }
 .export-bar .btn.copied { background: var(--sub-bg); color: var(--sub); border-color: var(--sub); }
+
+/* email coverage dialog */
+.editor.wide { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow-y: auto; }
+.mail-warn { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+.mail-warn-line { margin-bottom: 6px; }
+.mail-warn .btn { margin-top: 2px; }
+.mail-intro { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+.mail-list { display: flex; flex-direction: column; gap: 6px; }
+.mail-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.mail-row summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13.5px; }
+.mail-who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-addr { color: var(--muted); font-size: 12px; margin-left: 4px; }
+.mail-n { font-size: 12px; color: var(--muted); }
+.mail-status { font-size: 12px; font-weight: 700; }
+.mail-status.ok { color: var(--ok); }
+.mail-status.bad { color: var(--out); }
+.mail-body { white-space: pre-wrap; font: 12.5px/1.5 inherit; font-family: inherit; background: #f7f9fc; border-radius: 8px; padding: 10px 12px; margin: 8px 0 6px; }
+.mail-draft { font-size: 12px; color: var(--brand); }
+.mail-error { color: var(--out); font-size: 12.5px; font-weight: 600; margin-top: 8px; }
+.mail-error:empty { display: none; }
+.ed-actions .btn:disabled { opacity: .5; cursor: not-allowed; }
+.mail-all { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 0 0 6px 13px; cursor: pointer; }
+.mail-pick, .mail-all input { width: 15px; height: 15px; margin: 0; accent-color: var(--brand); flex: none; cursor: pointer; }
+.mail-row.off { opacity: .55; }
