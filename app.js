@@ -33,7 +33,8 @@ const DEFAULT_SET_META = CFG.defaultSet || { name: "School Year", start: "2025-0
 const state = {
   selectedDay: "Mon",
   view: "master",                 // "master" | "roster" | personId
-  callouts: new Set(),            // "isoDate:personId"
+  callouts: new Set(),            // "isoDate:personId" (full or partial day)
+  calloutTimes: {},               // "isoDate:personId" -> { t0, t1 } for PARTIAL call-outs; absent = full day
   overrides: {},                  // "isoDate:slotKey" -> personId ("" = force unfilled)
   sets: [{ id: DEFAULT_SET, name: DEFAULT_SET_META.name, start: DEFAULT_SET_META.start, end: DEFAULT_SET_META.end }],
   activeSet: DEFAULT_SET,         // derived from weekStart each render (see setForDate)
@@ -97,12 +98,22 @@ function blockAt(person, day, minute) {
   return null;
 }
 function statusAt(person, day, minute) { const b = blockAt(person, day, minute); return b ? b.s : "none"; }
-function isCalledOut(pid, day) { return state.callouts.has(dateKey(day) + ":" + pid); }
+function calloutKey(pid, day) { return dateKey(day) + ":" + pid; }
+function isCalledOut(pid, day) { return state.callouts.has(calloutKey(pid, day)); }   // any call-out, full or partial
+// The window a person is out on a day: null if not out; full day = the whole clock.
+function outWindow(pid, day) {
+  const k = calloutKey(pid, day);
+  if (!state.callouts.has(k)) return null;
+  const t = state.calloutTimes[k];
+  return t ? { m0: t2m(t.t0), m1: t2m(t.t1), partial: true } : { m0: 0, m1: 24 * 60, partial: false };
+}
+function isOutDuring(pid, day, m0, m1) { const w = outWindow(pid, day); return !!w && m0 < w.m1 && m1 > w.m0; }
+function fmtWindow(w) { return `${m2disp(w.m0)}–${m2disp(w.m1)}`; }
 function presentThisDay(person, day) { return blocksOf(person, day).length > 0; }
 
 function isFreeInterval(person, day, m0, m1, tentative) {
   if (!isActive(person)) return false;
-  if (isCalledOut(person.id, day)) return false;
+  if (isOutDuring(person.id, day, m0, m1)) return false; // out (full day, or a partial window overlapping this slot)
   if (calBusyAt(person, day, m0, m1)) return false;      // Google calendar says busy -> not eligible
   for (let m = m0; m < m1; m += STEP) {
     if (statusAt(person, day, m) !== "free") return false;
@@ -119,8 +130,16 @@ function slotKey(ownerId, b) { return ownerId + "|" + b.t0 + "|" + b.t1; }
 function computeCoverage(day) {
   const open = [];
   state.people.forEach(p => {
-    if (!isCalledOut(p.id, day) || !isActive(p)) return;
-    blocksOf(p, day).forEach(b => { if (b.s === "busy") open.push({ owner: p, block: b }); });
+    const w = outWindow(p.id, day);
+    if (!w || !isActive(p)) return;
+    blocksOf(p, day).forEach(b => {
+      if (b.s !== "busy") return;
+      // Partial call-out: only the part of the class inside the out window needs a cover.
+      const m0 = Math.max(t2m(b.t0), w.m0), m1 = Math.min(t2m(b.t1), w.m1);
+      if (m1 <= m0) return;
+      const whole = m0 === t2m(b.t0) && m1 === t2m(b.t1);
+      open.push({ owner: p, block: whole ? b : { ...b, t0: m2t(m0), t1: m2t(m1), _full: b } });
+    });
   });
   open.sort((x, y) => t2m(x.block.t0) - t2m(y.block.t0) || x.owner.name.localeCompare(y.owner.name));
 
@@ -388,11 +407,13 @@ function renderSidebar() {
     nav.appendChild(el("div", "nav-group-title", g));
     people.sort((a, b) => a.name.localeCompare(b.name)).forEach(p => {
       const item = el("button", "nav-item" + (state.view === p.id ? " active" : ""));
-      const out = isCalledOut(p.id, day);
+      const w = outWindow(p.id, day);
       item.innerHTML =
         `<span class="role-dot dot-${roleCls(p.role)}"></span>` +
         `<span class="nm">${esc(p.name)}</span>` +
-        (out ? `<span class="out-flag">OUT</span>` : "");
+        (!w ? "" : w.partial
+          ? `<span class="out-flag partial" title="Out ${fmtWindow(w)}">PARTIAL</span>`
+          : `<span class="out-flag">OUT</span>`);
       item.onclick = () => { state.view = p.id; render(); };
       nav.appendChild(item);
     });
@@ -422,26 +443,114 @@ function renderPerson(p) {
   `));
   wrap.appendChild(head);
 
+  const w = outWindow(p.id, day);
+  const k = calloutKey(p.id, day);
   const bar = el("div", "callout-bar" + (out ? " is-out" : ""));
   const busyCount = blocksOf(p, day).filter(b => b.s === "busy").length;
-  bar.appendChild(el("div", "status", out
-    ? `🚫 <b>${esc(p.name)}</b> is out <b>${dLabel}</b> — their classes are open for coverage (see Coverage tab).`
-    : `Mark <b>${esc(p.name)}</b> out for <b>${dLabel}</b> to open their ${busyCount} block(s) for coverage.`));
-  const btn = el("button", "btn danger" + (out ? " on" : ""), out ? "Cancel call-out" : `Call out for ${day}`);
-  btn.onclick = () => {
-    const k = dateKey(day) + ":" + p.id;
-    if (state.callouts.has(k)) state.callouts.delete(k); else state.callouts.add(k);
-    const pre = dateKey(day) + ":";
-    Object.keys(state.overrides).forEach(kk => { if (kk.startsWith(pre)) delete state.overrides[kk]; });
-    render();
-  };
-  bar.appendChild(btn);
+  bar.appendChild(el("div", "status", !out
+    ? `Mark <b>${esc(p.name)}</b> out for <b>${dLabel}</b> to open their ${busyCount} block(s) for coverage.`
+    : w.partial
+      ? `🚫 <b>${esc(p.name)}</b> is out <b>${dLabel}, ${fmtWindow(w)}</b> — classes in that window are open for coverage (see Coverage tab).`
+      : `🚫 <b>${esc(p.name)}</b> is out <b>${dLabel}</b> (full day) — their classes are open for coverage (see Coverage tab).`));
+  const btns = el("div", "callout-btns");
+  if (out) {
+    const change = el("button", "btn ghost", "Change");
+    change.onclick = () => { calloutPaneFor = calloutPaneFor === k ? null : k; render(); };
+    const cancel = el("button", "btn danger on", "Cancel call-out");
+    cancel.onclick = () => { calloutPaneFor = null; setCallout(p.id, day, false); render(); };
+    btns.appendChild(change); btns.appendChild(cancel);
+  } else {
+    const btn = el("button", "btn danger", `Call out for ${day}`);
+    btn.onclick = () => { calloutPaneFor = calloutPaneFor === k ? null : k; render(); };
+    btns.appendChild(btn);
+  }
+  bar.appendChild(btns);
   wrap.appendChild(bar);
+  if (calloutPaneFor === k) wrap.appendChild(renderCalloutPane(p, day));
 
   wrap.appendChild(el("div", "edit-hint", "✏️ Click any block to edit (status · activity · apply to other days), or an empty slot to add one." +
     (state.clipboard ? ` <b>Clipboard:</b> ${esc(state.clipboard.l || state.clipboard.s)} — click an empty slot to paste.` : "")));
   wrap.appendChild(renderWeekGrid(p));
   return wrap;
+}
+
+// ---------- call-out (full or partial day) ----------
+let calloutPaneFor = null;   // calloutKey whose full/partial picker is open (UI-only, not saved)
+
+// times: null = full day, { t0, t1 } = partial. Any change resets that day's manual
+// coverage picks, since the set of open blocks changed.
+function setCallout(pid, day, on, times) {
+  const k = calloutKey(pid, day);
+  if (on) state.callouts.add(k); else state.callouts.delete(k);
+  if (on && times) state.calloutTimes[k] = { t0: times.t0, t1: times.t1 };
+  else delete state.calloutTimes[k];
+  const pre = dateKey(day) + ":";
+  Object.keys(state.overrides).forEach(kk => { if (kk.startsWith(pre)) delete state.overrides[kk]; });
+}
+
+function renderCalloutPane(p, day) {
+  const k = calloutKey(p.id, day);
+  const cur = state.calloutTimes[k];
+  const dayBlocks = blocksOf(p, day);
+  const busy = dayBlocks.filter(b => b.s === "busy");
+  // default partial window: start of their day -> noon (or end of day if they start after noon)
+  const first = dayBlocks.length ? dayBlocks[0].t0 : m2t(GRID_START);
+  const last = dayBlocks.length ? dayBlocks[dayBlocks.length - 1].t1 : "15:00";
+  const defFrom = cur ? cur.t0 : first;
+  const defTo = cur ? cur.t1 : (t2m(first) < 12 * 60 ? "12:00" : last);
+
+  const pane = el("div", "callout-pane");
+  pane.innerHTML = `
+    <div class="cp-q">Is ${esc(p.name)} out the full day or part of the day?</div>
+    <div class="cp-modes">
+      <label class="cp-mode"><input type="radio" name="cpMode" value="full"> Full day</label>
+      <label class="cp-mode"><input type="radio" name="cpMode" value="partial"> Partial day</label>
+    </div>
+    <div class="cp-times">
+      <label>Out from <input id="cpFrom" type="time" step="900" value="${defFrom}"></label>
+      <label>Back at <input id="cpTo" type="time" step="900" value="${defTo}"></label>
+    </div>
+    <div class="cp-preview"></div>
+    <div class="cp-actions"></div>`;
+  const radios = [...pane.querySelectorAll('input[name="cpMode"]')];
+  radios.find(r => r.value === (cur ? "partial" : "full")).checked = true;
+  const times = pane.querySelector(".cp-times"), preview = pane.querySelector(".cp-preview");
+  const from = pane.querySelector("#cpFrom"), to = pane.querySelector("#cpTo");
+  const mode = () => radios.find(r => r.checked).value;
+  // snap typed times to the 15-minute grid: start rounds down, end rounds up
+  const window_ = () => {
+    if (!from.value || !to.value) return null;
+    const m0 = Math.floor(t2m(from.value) / STEP) * STEP, m1 = Math.ceil(t2m(to.value) / STEP) * STEP;
+    return m1 > m0 ? { m0, m1 } : null;
+  };
+
+  const confirm = el("button", "btn danger", isCalledOut(p.id, day) ? "Save call-out" : "Confirm call-out");
+  const close = el("button", "btn ghost", "Close");
+  close.onclick = () => { calloutPaneFor = null; render(); };
+  pane.querySelector(".cp-actions").append(confirm, close);
+
+  const refresh = () => {
+    const partial = mode() === "partial";
+    times.hidden = !partial;
+    if (!partial) { preview.className = "cp-preview"; preview.textContent = `Opens all ${busy.length} class block(s) for coverage.`; confirm.disabled = false; return; }
+    const w = window_();
+    if (!w) { preview.className = "cp-preview bad"; preview.textContent = "“Back at” must be after “Out from”."; confirm.disabled = true; return; }
+    const n = busy.filter(b => t2m(b.t0) < w.m1 && t2m(b.t1) > w.m0).length;
+    preview.className = "cp-preview";
+    preview.textContent = `Out ${fmtWindow(w)} — opens ${n} of ${busy.length} class block(s) for coverage.`;
+    confirm.disabled = false;
+  };
+  radios.forEach(r => r.onchange = refresh);
+  from.oninput = refresh; to.oninput = refresh;
+  refresh();
+
+  confirm.onclick = () => {
+    if (mode() === "full") setCallout(p.id, day, true, null);
+    else { const w = window_(); if (!w) return; setCallout(p.id, day, true, { t0: m2t(w.m0), t1: m2t(w.m1) }); }
+    calloutPaneFor = null;
+    render();
+  };
+  return pane;
 }
 
 function renderWeekGrid(p) {
@@ -465,7 +574,8 @@ function renderWeekGrid(p) {
     tr.appendChild(tc);
     DAYS.forEach(d => {
       const b = blockAt(p, d, m);
-      const td = el("td", "cell " + (d === today ? "today-col " : "") + (b ? "s-" + b.s : "s-none"));
+      const inOut = d === today && (b ? isOutDuring(p.id, d, t2m(b.t0), t2m(b.t1)) : isOutDuring(p.id, d, m, m + STEP));
+      const td = el("td", "cell " + (d === today ? "today-col " : "") + (inOut ? "in-out " : "") + (b ? "s-" + b.s : "s-none"));
       if (b) {
         if (t2m(b.t0) === m) {
           td.rowSpan = Math.max(1, (t2m(b.t1) - t2m(b.t0)) / STEP);
@@ -777,7 +887,10 @@ function renderMaster() {
 
   if (cov.open === 0) {
     const e = el("div", "empty");
-    e.innerHTML = `<div class="big">No call-outs for ${dLabel}. 🎉</div>
+    e.innerHTML = outPeople.length
+      ? `<div class="big">Nothing to cover for ${dLabel}.</div>
+      <div>${outPeople.map(p => esc(p.name)).join(", ")} ${outPeople.length > 1 ? "are" : "is"} out, but no classes fall in their out time.</div>`
+      : `<div class="big">No call-outs for ${dLabel}. 🎉</div>
       <div>Open a staff member's page and use <b>Call out</b> to simulate an absence.</div>`;
     wrap.appendChild(e);
     return wrap;
@@ -792,9 +905,12 @@ function renderMaster() {
   cov.results.forEach(r => { (byOwner[r.owner.id] ||= []).push(r); });
   Object.keys(byOwner).forEach(oid => {
     const owner = state.byId[oid];
+    const ow = outWindow(owner.id, day);
     const gh = el("tr", "group-head");
     gh.innerHTML = `<td colspan="4">🚫 ${esc(owner.name)} — ${ROLE[owner.role] ? ROLE[owner.role].label : owner.role}` +
-      `${owner.subject ? " · " + esc(owner.subject) : ""}${isECE(owner) ? ' <span class="ece-tag">ECE · needs 2 adults</span>' : ""}</td>`;
+      `${owner.subject ? " · " + esc(owner.subject) : ""}` +
+      (ow && ow.partial ? ` <span class="part-tag">Out ${fmtWindow(ow)}</span>` : "") +
+      `${isECE(owner) ? ' <span class="ece-tag">ECE · needs 2 adults</span>' : ""}</td>`;
     tbody.appendChild(gh);
 
     byOwner[oid].forEach(r => {
@@ -804,7 +920,8 @@ function renderMaster() {
         : `<span class="tag none">${r.ece ? "UNFILLED · RATIO RISK" : "UNFILLED"}</span>`;
       tr.innerHTML =
         `<td class="tcell"><b>${m2disp(t2m(r.block.t0))}–${m2disp(t2m(r.block.t1))}</b></td>` +
-        `<td>${esc(r.block.l) || "class"}${r.block.c === "lo" ? ' <span class="lo-dot" title="imported — verify"></span>' : ""}</td>` +
+        `<td>${esc(r.block.l) || "class"}${r.block.c === "lo" ? ' <span class="lo-dot" title="imported — verify"></span>' : ""}` +
+        (r.block._full ? ` <span class="part-note">part of ${m2disp(t2m(r.block._full.t0))}–${m2disp(t2m(r.block._full.t1))}</span>` : "") + `</td>` +
         `<td>${who}</td>`;
       const td = el("td");
       const sel = el("select", "assign" + (r.chosen ? "" : " unfilled"));
@@ -895,6 +1012,7 @@ function snapshot() {
     })),
     sets: state.sets,
     callouts: [...state.callouts],
+    calloutTimes: state.calloutTimes,
     overrides: state.overrides,
     weekStart: state.weekStart ? isoDate(state.weekStart) : null,
     selectedDay: state.selectedDay,
@@ -910,6 +1028,7 @@ async function loadPersisted() {
     state.byId = {}; state.people.forEach(p => { state.byId[p.id] = p; });
     state.sets = d.sets;
     state.callouts = new Set(d.callouts || []);
+    state.calloutTimes = d.calloutTimes || {};
     state.overrides = d.overrides || {};
     state.selectedDay = d.selectedDay || "Mon";
     state.view = d.view || "master";
@@ -950,9 +1069,11 @@ async function migrateToTables() {
       })));
     });
   });
-  const absences = (snap.callouts || []).map(k => ({
-    staff_id: k.slice(11), absent_on: k.slice(0, 10),   // "isoDate:personId" (date is fixed 10 chars)
-  }));
+  const absences = (snap.callouts || []).map(k => {
+    const t = (snap.calloutTimes || {})[k];              // partial call-out window, if any
+    return { staff_id: k.slice(11), absent_on: k.slice(0, 10),   // "isoDate:personId" (date is fixed 10 chars)
+             out_from: t ? t.t0 : null, out_to: t ? t.t1 : null };
+  });
   const overrides = Object.entries(snap.overrides || {}).map(([k, v]) => ({
     on_date: k.slice(0, 10), slot_key: k.slice(11),      // "isoDate:slotKey"; slotKey may contain colons
     assigned_staff_id: v === "" ? null : v,              // "" = forced unfilled -> null row
@@ -1009,7 +1130,7 @@ async function verifyStage2() {
 }
 window.verifyStage2 = verifyStage2;
 
-document.getElementById("resetBtn").onclick = () => { state.callouts.clear(); state.overrides = {}; render(); };
+document.getElementById("resetBtn").onclick = () => { state.callouts.clear(); state.calloutTimes = {}; state.overrides = {}; calloutPaneFor = null; render(); };
 document.getElementById("newSetBtn").onclick = openNewSetModal;
 document.getElementById("weekPrev").onclick = () => { state.weekStart = addDays(state.weekStart, -7); render(); };
 document.getElementById("weekNext").onclick = () => { state.weekStart = addDays(state.weekStart, 7); render(); };

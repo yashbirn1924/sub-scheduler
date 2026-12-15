@@ -188,7 +188,7 @@
     // Turn a snapshot into the per-table row sets (identical shape both sides
     // of a diff, so JSON comparison of a row means "unchanged").
     function buildRows(snap) {
-      snap = snap || { people: [], sets: [], callouts: [], overrides: {} };
+      snap = snap || { people: [], sets: [], callouts: [], calloutTimes: {}, overrides: {} };
       var staff = (snap.people || []).map(function (p) {
         return { id: p.id, name: p.name, role: p.role, subject: p.subject || null, room: p.room || null, email: p.email != null ? p.email : null };
       });
@@ -208,7 +208,11 @@
           });
         });
       });
-      var absences = (snap.callouts || []).map(function (k) { return { staff_id: k.slice(11), absent_on: k.slice(0, 10) }; });
+      var times = snap.calloutTimes || {};   // partial call-outs: key -> { t0, t1 }; full day = null window
+      var absences = (snap.callouts || []).map(function (k) {
+        var t = times[k];
+        return { staff_id: k.slice(11), absent_on: k.slice(0, 10), out_from: t ? t.t0 : null, out_to: t ? t.t1 : null };
+      });
       var overrides = Object.keys(snap.overrides || {}).map(function (k) {
         return { on_date: k.slice(0, 10), slot_key: k.slice(11), assigned_staff_id: snap.overrides[k] === "" ? null : snap.overrides[k] };
       });
@@ -271,11 +275,15 @@
         });
         var setsOut = sets.map(function (s) { return { id: s.id, name: s.name, start: s.start_date, end: s.end_date }; });
         var callouts = abs.map(function (a) { return a.absent_on + ":" + a.staff_id; });
+        var calloutTimes = {};
+        abs.forEach(function (a) {
+          if (a.out_from && a.out_to) calloutTimes[a.absent_on + ":" + a.staff_id] = { t0: hhmm(a.out_from), t1: hhmm(a.out_to) };
+        });
         var overrides = {};
         ov.forEach(function (o) { overrides[o.on_date + ":" + o.slot_key] = o.assigned_staff_id == null ? "" : o.assigned_staff_id; });
 
         var prefs = readPrefs();
-        var d = { people: people, sets: setsOut, callouts: callouts, overrides: overrides,
+        var d = { people: people, sets: setsOut, callouts: callouts, calloutTimes: calloutTimes, overrides: overrides,
                   weekStart: prefs.weekStart || null, selectedDay: prefs.selectedDay || "Mon", view: prefs.view || "master" };
         lastSaved = d; lastSavedRows = buildRows(d);   // baseline so the first post-load save is a no-op
         setStatus("Saved", "ok");
