@@ -11,6 +11,16 @@ aims to follow [Semantic Versioning](https://semver.org/).
 - **Staff email backfill** — populate every staff record's email (the calendar
   key) from a source list via a one-off, id-keyed import.
 
+### Changed
+- **Opens on today.** After login the app always lands on the current week with
+  today selected (the coming week on weekends), and the schedule set covering
+  today is picked automatically, instead of reopening the last-viewed week or
+  the first set (which showed last school year).
+
+### Fixed
+- An unset or corrupt saved week can no longer render a 1970-era date; the view
+  falls back to the current week.
+
 ## [0.5.0] — 2026-08-21 — Export
 
 ### Added
