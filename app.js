@@ -871,6 +871,8 @@ function renderWeekNav() {
 
 function render() {
   _covCache = null;
+  // never render an unset/invalid/epoch-era week (e.g. from a bad saved pref or a set with no dates)
+  if (!(state.weekStart instanceof Date) || isNaN(state.weekStart) || state.weekStart.getFullYear() < 2000) goToToday();
   state.activeSet = setForDate(state.weekStart).id;   // set is derived from the viewed week
   renderWeekNav();
   renderSetSelect();
@@ -1017,10 +1019,21 @@ document.getElementById("weekNext").onclick = () => { state.weekStart = addDays(
 (async function boot() {
   await Store.requireAuth();          // shows admin login in Supabase mode; no-op for local
   await loadPersisted();
-  if (!state.weekStart) {
-    const today = new Date();
-    state.weekStart = (isoDate(today) >= state.sets[0].start && isoDate(today) <= state.sets[0].end)
-      ? mondayOf(today) : mondayOf(parseISO(state.sets[0].start));
-  }
+  goToToday();   // always open on the current week; the schedule set follows from the date
   render();
 })();
+
+// Point the view at "now": this week with today selected (on a weekend, the
+// coming week's Monday). render() then derives the schedule set from the date
+// via setForDate, so the set covering today is selected automatically.
+function goToToday() {
+  const today = new Date();
+  const wd = (today.getDay() + 6) % 7;               // 0=Mon … 5=Sat, 6=Sun
+  if (wd >= 5) {
+    state.weekStart = addDays(mondayOf(today), 7);
+    state.selectedDay = DAYS[0];
+  } else {
+    state.weekStart = mondayOf(today);
+    state.selectedDay = DAYS[wd] || DAYS[0];
+  }
+}
